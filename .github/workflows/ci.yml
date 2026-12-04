@@ -32,6 +32,17 @@ jobs:
       - name: Install Playwright Chromium (Windows)
         if: runner.os == 'Windows'
         run: uv run --no-sync playwright install chromium
+      - name: Verify fresh Windows wheel install
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          uv build --wheel --out-dir dist/windows-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheels = @(Get-ChildItem dist/windows-smoke -Filter *.whl)
+          if ($wheels.Count -ne 1) { throw "Expected exactly one wheel" }
+          $wheel = $wheels[0]
+          Get-FileHash -LiteralPath $wheel.FullName -Algorithm SHA256
+          uv run --no-sync python examples/verify_release_install.py $wheel.FullName --output (Join-Path $env:RUNNER_TEMP 'kong-clean-install')
       - name: Run tests
         run: uv run --no-sync pytest -q -r s
       - name: Verify bundled source identity

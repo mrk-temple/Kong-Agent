@@ -41,7 +41,7 @@ def main(wheel, output=None):
     run("version",[python,"-I","-m","kong","--version"])
     run("import-origin",[python,"-I","-c","import kong,sys; from pathlib import Path; assert Path(kong.__file__).is_relative_to(Path(sys.prefix)); print(kong.__file__)"])
     run("base-demo",[python,"-I","-m","kong","--global-memory-db",folder/"global.db","demo","--auto-approve"])
-    run("summary-artifact",[python,"-I","-c","import json; from pathlib import Path; r=json.loads(next(Path('.kong/reports').glob('*.json')).read_text(encoding='utf-8')); assert r['status']=='completed'; assert all(c['verified'] for c in r['criteria']); print('summary verified')"])
+    run("summary-artifact",[python,"-I","-c","import json; from pathlib import Path; r=json.loads(next(Path('.kong/reports').glob('*.json')).read_text(encoding='utf-8')); assert r['status']=='completed'; assert len(r['criteria'])==1 and r['criteria'][0]['verified']; assert Path('kong-demo.txt').is_file(); print('summary verified')"])
     run("extras-install",["uv","pip","install","--python",python,str(wheel)+"[local,tui,skills,integrations]"])
     run("local-status",[python,"-I","-m","kong","local","status","--data-root",folder/"local-data"])
     run("bundled-local-ui",[python,"-I","-c",

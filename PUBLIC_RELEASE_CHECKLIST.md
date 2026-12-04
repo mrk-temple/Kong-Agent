@@ -1,4 +1,4 @@
-# 发布检查 — Local Preview 0.0.0 / Runtime 0.5.0rc1
+# 发布检查 — Local Preview 0.0.0 / Runtime 0.5.0rc2
 
 2026-10-13。延续 [mrk-temple/Kong-Agent](https://github.com/mrk-temple/Kong-Agent) 的公开主分支与 [MIT](LICENSE) 许可，作为预发布候选交付；保留本地开发分支、内部证据和运行数据。
 
@@ -46,8 +46,8 @@ GitHub Release 保留 prerelease 标识，上传扫描后的 wheel、sdist、源
 uv run --no-sync python examples/local_preview_freeze.py --check
 uv run --no-sync python examples/release_regression.py --output dist/fixed-release-check
 uv build --out-dir dist/release
-uv run --no-sync python examples/prepare_public_release.py --output dist/candidate --artifact dist/release/kong_agent-0.5.0rc1-py3-none-any.whl --artifact dist/release/kong_agent-0.5.0rc1.tar.gz
-uv run --no-sync python examples/verify_release_install.py dist/release/kong_agent-0.5.0rc1-py3-none-any.whl --output E:\Projects\.workspace\tmp\kong-isolated-install
+uv run --no-sync python examples/prepare_public_release.py --output dist/candidate --artifact dist/release/kong_agent-0.5.0rc2-py3-none-any.whl --artifact dist/release/kong_agent-0.5.0rc2.tar.gz
+uv run --no-sync python examples/verify_release_install.py dist/release/kong_agent-0.5.0rc2-py3-none-any.whl --output E:\Projects\.workspace\tmp\kong-isolated-install
 ```
 
 候选和安装输出必须使用新目录。生成器仍将源码标记为待审阅快照；其通用出版授权提醒不能代替本项目已有 MIT 许可、本轮用户发布指令及实际 GitHub 发布状态。

@@ -53,7 +53,7 @@ def source_manifest():
     fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
     return {
         "product": "Kong Local Preview 0.0.0",
-        "runtime_version": "0.5.0rc1",
+        "runtime_version": "0.5.0rc2",
         "fingerprint_sha256": fingerprint,
         "file_count": len(files),
         "exclusions": [

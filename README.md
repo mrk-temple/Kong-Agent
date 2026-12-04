@@ -2,7 +2,7 @@
 
 **A local-first personal AI agent with editable memory and file tasks you can verify.**
 
-[简体中文](README.zh-CN.md) · [Technical overview](ARCHITECTURE.en.md) · [Releases](https://github.com/mrk-temple/Kong-Agent/releases)
+[简体中文](README.zh-CN.md) · [Technical overview](ARCHITECTURE.en.md) · [Windows prerelease downloads](https://github.com/mrk-temple/Kong-Agent/releases)
 
 ## Try it without an API key
 

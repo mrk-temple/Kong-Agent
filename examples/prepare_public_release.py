@@ -19,12 +19,12 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PUBLIC_DIRECTORIES = ("src/kong", "tests", "examples", ".github/workflows", "scripts", "web")
 PUBLIC_FILES = (
-    "README.md", "ARCHITECTURE.md", "EVALUATION.md", "RECOVERY.md",
+    "README.md", "README.zh-CN.md", "ARCHITECTURE.md", "ARCHITECTURE.en.md", "EVALUATION.md", "RECOVERY.md",
     "CHANGELOG.md", "PUBLIC_RELEASE_CHECKLIST.md", ".env.example",
     "pyproject.toml", "uv.lock", "kong.example.toml", ".gitignore",
     "LICENSE", "NOTICE", ".gitattributes", "README_LOCAL_PREVIEW.md",
     "USER_GUIDE.md", "MEMORY_GUIDE.md", "DEVELOPMENT.md", "RELEASE_NOTES.md",
-    "assets/local-preview.png", "examples/kong_living_memory.example.toml",
+    "assets/local-preview.png", "assets/memory-preview.png", "examples/kong_living_memory.example.toml",
 )
 PUBLIC_ROOTS = PUBLIC_DIRECTORIES + PUBLIC_FILES
 PRIVATE_PARTS = {

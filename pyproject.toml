@@ -1,6 +1,6 @@
 [project]
 name = "kong-agent"
-version = "0.5.0rc1"
+version = "0.5.0rc2"
 description = "Kong: a goal-driven adaptive agent runtime"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -56,12 +56,12 @@ packages = ["src/kong"]
 [tool.hatch.build.targets.sdist]
 include = [
     "src/kong", "tests", "examples", ".github/workflows", "scripts", "web",
-    "README.md", "ARCHITECTURE.md", "EVALUATION.md", "RECOVERY.md",
+    "README.md", "README.zh-CN.md", "ARCHITECTURE.md", "ARCHITECTURE.en.md", "EVALUATION.md", "RECOVERY.md",
     "CHANGELOG.md", "PUBLIC_RELEASE_CHECKLIST.md", ".env.example",
     "pyproject.toml", "uv.lock", "kong.example.toml", ".gitignore",
     "LICENSE", "NOTICE", ".gitattributes", "README_LOCAL_PREVIEW.md",
     "USER_GUIDE.md", "MEMORY_GUIDE.md", "DEVELOPMENT.md", "RELEASE_NOTES.md",
-    "assets/local-preview.png",
+    "assets/local-preview.png", "assets/memory-preview.png",
 ]
 exclude = [
     "**/docs/**", "**/.kong/**", "**/__pycache__/**", "**/.pytest_cache/**",

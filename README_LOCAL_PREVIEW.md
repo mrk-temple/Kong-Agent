@@ -1,6 +1,6 @@
 # Kong Local Preview 0.0.0
 
-这是 Kong 的浏览器、命令行和 Textual 本地预览，共用 Python Runtime `0.5.0rc1` 与独立 Memory Core。
+这是 Kong 的浏览器、命令行和 Textual 本地预览，共用 Python Runtime `0.5.0rc2` 与独立 Memory Core。
 
 PowerShell 启动：
 

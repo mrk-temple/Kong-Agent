@@ -34,7 +34,7 @@ def router():
         identity = Path(__file__).parent / "source_identity.json"
         return {
             "product": "Kong Local Preview 0.0.0",
-            "runtime_version": "0.5.0rc1",
+            "runtime_version": "0.5.0rc2",
             "orchestrator": "langgraph",
             "schema": 1,
             "source_identity": json.loads(identity.read_text(encoding="utf-8"))[

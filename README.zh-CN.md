@@ -4,7 +4,7 @@
 
 一个带长期记忆的个人本地 Agent。你可以在浏览器、命令行或终端界面中与它对话、管理记忆、完成文件任务；模型提出决策，Runtime 负责授权、执行、保存证据和核验结果。
 
-**当前版本：Kong Local Preview `0.0.0` · Python Runtime `0.5.0rc1` · MIT。** 本次作为预发布候选交付，主要面向 Windows 本地使用。
+**当前版本：Kong Local Preview `0.0.0` · Python Runtime `0.5.0rc2` · MIT。** 本次作为预发布候选交付，主要面向 Windows 本地使用。
 
 ![Kong 本地界面](assets/local-preview.png)
 

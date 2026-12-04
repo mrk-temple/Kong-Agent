@@ -1,5 +1,12 @@
 # Changelog
 
+## Runtime 0.5.0rc2
+
+- Package the updated Memory and agent preview with bilingual documentation and a no-key demo.
+- Normalize line endings before hashing source files so Windows and Linux agree on the bundled identity.
+- Run wheel installation and the scripted demo outside the checkout on a fresh Windows CI runner.
+
+
 ## Local Preview 0.0.0 / Runtime 0.5.0rc1 — 2026-10-13（预发布整理）
 
 - 整合最新本地 GUI、CUI、TUI、Application Service 与独立 Memory Core，延续公开主分支历史；产品与 Python 包版本分别标识。
