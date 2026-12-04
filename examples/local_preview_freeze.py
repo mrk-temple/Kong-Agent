@@ -39,14 +39,16 @@ def source_manifest():
         if (ROOT / name).is_file():
             paths.add(ROOT / name)
     paths.discard(IDENTITY)
-    files = [
-        {
+    files = []
+    for path in sorted(paths, key=lambda p: p.relative_to(ROOT).as_posix()):
+        # The manifest covers text sources that Git checks out with LF.
+        # Match the committed representation even in a CRLF editor workspace.
+        data = path.read_bytes().replace(b"\r\n", b"\n")
+        files.append({
             "path": path.relative_to(ROOT).as_posix(),
-            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "bytes": path.stat().st_size,
-        }
-        for path in sorted(paths, key=lambda p: p.relative_to(ROOT).as_posix())
-    ]
+            "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data),
+        })
     canonical = "\n".join(item["path"] + "\t" + item["sha256"] for item in files)
     fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
     return {
