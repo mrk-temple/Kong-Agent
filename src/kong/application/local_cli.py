@@ -7,7 +7,6 @@ from pathlib import Path
 import re
 import socket
 from uuid import uuid4
-from pydantic import SecretStr
 from kong.application.client import LocalClient
 from kong.application.contracts import (
     ThreadCreate,
@@ -16,6 +15,7 @@ from kong.application.contracts import (
     InputCommand,
     FreshCommand,
     AppError,
+    CandidateCommand,
 )
 from kong.config import ModelConfig, load_config
 
@@ -25,7 +25,7 @@ def add_parser(commands):
         "local", help="Kong Local Preview 0.0.0 · GUI / CUI / TUI"
     )
     local.add_argument(
-        "action", choices=["serve", "tui", "chat", "run", "status", "memory", "resume"]
+        "action", choices=["serve", "tui", "chat", "run", "status", "memory", "resume", "confirm-memory"]
     )
     local.add_argument("--data-root", type=Path, default=Path.cwd() / ".local-preview")
     local.add_argument(
@@ -34,8 +34,9 @@ def add_parser(commands):
     local.add_argument("--port", type=int, default=0, help="0 自动选择可用端口")
     local.add_argument("--no-browser", action="store_true")
     local.add_argument(
-        "--api-file", type=Path, help="后端读取既有 MiMo API 文件，不复制或输出密钥"
+        "--api-file", type=Path, help="读取带 DeepSeek/MiMo 标签的本地凭据文件；只保存文件引用"
     )
+    local.add_argument("--api-provider", choices=["deepseek", "mimo"], help="多模型凭据文件中要使用的提供商")
     local.add_argument("--text", default="")
     local.add_argument("--intent", choices=["chat", "task"], default="chat")
     local.add_argument("--mode", choices=["fast", "auto", "plan"], default="auto")
@@ -43,6 +44,10 @@ def add_parser(commands):
         "--acceptance", type=Path, help="用户明确确认的 Criterion 数组 JSON"
     )
     local.add_argument("--run-id")
+    local.add_argument("--memory-save", help="待审阅的保存内容；不会在对话结束时自动写入")
+    local.add_argument("--approved-digest", help="确认 status 展示的精确保存请求摘要")
+    local.add_argument("--csv-source", help="采用 CSV 行数汇总模板的工作区源文件")
+    local.add_argument("--csv-output", default="summary.json", help="CSV 模板的 JSON 输出文件")
 
 
 def prepare_environment(root):
@@ -61,20 +66,28 @@ def prepare_environment(root):
 
 def model_configuration(args):
     if args.api_file:
-        raw = args.api_file.read_text(encoding="utf-8-sig")
-        match = re.search(r"(?im)^\s*Mimo\s*API\s*Key\s*[:：=]\s*(\S+)\s*$", raw)
-        if not match:
-            raise ValueError("没有找到明确的 MiMo 凭据标签")
+        label = getattr(args, "api_provider", None)
+        if not label:
+            raw = args.api_file.read_text(encoding="utf-8-sig")
+            label = "deepseek" if re.search("deepseek", raw, re.I) else "mimo"
+        if label == "deepseek":
+            return ModelConfig(base_url="https://api.deepseek.com", model="deepseek-flash",
+                api_key_file=str(args.api_file.resolve()), api_key_label="deepseek",
+                stream=True, json_mode=False, thinking_mode="enabled", reasoning_effort="low",
+                max_tokens=65536, timeout=300, context_window_tokens=1048576)
         return ModelConfig(
             base_url="https://api.xiaomimimo.com/v1",
             model="mimo-v2.6-flash",
-            api_key=SecretStr(match.group(1).strip(chr(34) + chr(39))),
+            api_key_file=str(args.api_file.resolve()), api_key_label="mimo",
             stream=True,
             json_mode=True,
             thinking_mode="disabled",
             max_tokens=1400,
             timeout=45,
         )
+    if ((args.data_root / "model-config.json").exists() and not args.profile
+            and not getattr(args, "config_explicit", False)):
+        return None  # ApplicationService restores the user's saved GUI settings.
     if args.config.exists():
         return load_config(args.config, args.profile)
     return None
@@ -136,6 +149,12 @@ def output(value):
 
 async def text_main(args, root, config):
     async with LocalClient(root, connect=args.connect, model_config=config) as client:
+        if args.action == "confirm-memory":
+            if not args.run_id or not args.approved_digest:
+                raise ValueError("需要 --run-id 和审阅后的 --approved-digest")
+            output(await client.memory_save_confirm(args.run_id, CandidateCommand(
+                command_id=uuid4().hex, approved_digest=args.approved_digest)))
+            return 0
         if args.action == "status":
             output(
                 await client.run_detail(args.run_id)
@@ -163,6 +182,11 @@ async def text_main(args, root, config):
             if args.acceptance
             else []
         )
+        surface_requirements = {}
+        if getattr(args, "memory_save", None):
+            surface_requirements["memory_save"] = {"content": args.memory_save}
+        if getattr(args, "csv_source", None):
+            surface_requirements["task_template"] = {"source": args.csv_source, "target": args.csv_output}
         if args.action == "run":
             receipt = await client.create_run(
                 thread["thread_id"],
@@ -172,6 +196,7 @@ async def text_main(args, root, config):
                     intent=args.intent,
                     mode=args.mode,
                     acceptance=criteria,
+                    **surface_requirements,
                 ),
             )
             await client.wait(receipt["run_id"])
@@ -193,7 +218,7 @@ async def text_main(args, root, config):
             try:
                 if name == "/help":
                     print(
-                        "/mode fast|auto|plan · /memory · /remember 文本 · /status · /approve 修订 · /reject · /resume · /fresh 新目标 · /cancel · /add 约束 · /goal 新目标 · /quit"
+                        "/mode fast|auto|plan · /memory · /remember 文本 · /save-request 文本 · /confirm-save 摘要 · /status · /approve 修订 · /reject · /resume · /fresh 新目标 · /cancel · /add 约束 · /goal 新目标 · /quit"
                     )
                     continue
                 if name == "/mode":
@@ -219,6 +244,16 @@ async def text_main(args, root, config):
                         if current
                         else await client.list_threads()
                     )
+                    continue
+                if name == "/confirm-save" and current:
+                    output(await client.memory_save_confirm(current, CandidateCommand(command_id=uuid4().hex, approved_digest=argument)))
+                    continue
+                if name == "/save-request":
+                    current = (await client.create_run(thread["thread_id"], RunCreate(
+                        command_id=uuid4().hex, text=argument, intent="chat", mode=args.mode,
+                        memory_save={"content": argument}))) ["run_id"]
+                    await client.wait(current)
+                    output(await client.run_detail(current))
                     continue
                 if current and name in {
                     "/approve",

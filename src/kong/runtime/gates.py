@@ -79,12 +79,33 @@ class CompletionGate:
     @verified_pass("problems")
     def check(self, state: RunState, decision: FinalResponse, history: History) -> list[str]:
         problems: list[str] = []
+        self.delivery_content = None
+        if decision.artifact_path:
+            from kong.runtime.completion import read_evidence, stable_bytes
+            try:
+                path = self.workspace.resolve(decision.artifact_path).relative_to(self.workspace.root).as_posix()
+                issues = []
+                ids = read_evidence(path, state, history, self.workspace, final=True, issues=issues)
+                if not ids or not set(ids).intersection(decision.evidence_ids):
+                    reason = ", ".join(item["code"] for item in issues) or "read.id_not_bound"
+                    problems.append("Artifact delivery requires fresh final read_file evidence bound in evidence_ids: " + path + " (" + reason + ")")
+                else:
+                    self.delivery_content = stable_bytes(self.workspace, path).decode("utf-8")
+            except (OSError, ValueError, UnicodeError):
+                problems.append("Artifact delivery requires an existing verified UTF-8 file inside the workspace.")
         from kong.runtime.acceptance import acceptance_problem
         missing_acceptance = acceptance_problem(state, history)
         if missing_acceptance:
             problems.append(missing_acceptance)
+        from kong.runtime.autonomous import enabled, results as autonomous_results
+        for row in autonomous_results(state, history, self.workspace):
+            if not row["verified"]:
+                problems.append("AUTO verification required: " + row["description"])
+            elif not set(row["evidence_ids"]).intersection(decision.evidence_ids):
+                problems.append("AUTO final evidence binding requires a current verification ID for " + row["description"])
+        commands = {"input_goal", "input_constraint"} if enabled(state) else {"input_goal"}
         changed_goal = max((i for i, e in enumerate(history.events)
-                            if e.type == "human" and e.payload.get("command") == "input_goal"), default=-1)
+                            if e.type == "human" and e.payload.get("command") in commands), default=-1)
         if changed_goal >= 0 and state.requires_evidence:
             current_ids = {e.payload.get("action_id") for e in history.events[changed_goal + 1:] if e.type == "action_intent"}
             if not decision.evidence_ids or not set(decision.evidence_ids) <= current_ids:
@@ -105,6 +126,11 @@ class CompletionGate:
                 problems.append("Plan revision is not approved.")
             if not all(step.done for step in state.plan.steps):
                 problems.append("Not all plan steps are complete.")
+            from kong.runtime.plan_steps import step_problems
+            for step in state.plan.steps:
+                if step.requirements and (step.verification != "verified" or step_problems(
+                        step, step.evidence_ids, state, history, self.workspace)):
+                    problems.append("Plan step " + step.id + " lacks valid approved verification evidence.")
             criteria += state.plan.success_criteria
         for criterion in criteria:
             if criterion.kind == "tool_result":
@@ -197,7 +223,8 @@ class CompletionGate:
             from kong.runtime.finalization import criterion_details
             results[-1].update(criterion_details(criterion, history, self.workspace, state, verified))
         from kong.runtime.completion import contract_results
-        return results + contract_results(state, history, self.workspace)
+        from kong.runtime.autonomous import results as autonomous_results
+        return results + contract_results(state, history, self.workspace) + autonomous_results(state, history, self.workspace)
 
     def rejection_feedback(self, state, decision, history, problems):
         from kong.runtime.finalization import rejection_feedback

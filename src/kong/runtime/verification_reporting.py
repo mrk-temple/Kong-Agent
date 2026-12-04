@@ -17,18 +17,26 @@ def checkpoint_values(criteria):
 
 def verification_summary(state, criteria):
     from kong.runtime.acceptance import has_declared_acceptance
+    from kong.runtime.autonomous import enabled
     if state.completion_contract:
         coverage = "host_contract"
     elif any(r["kind"] in {"file_equals", "file_json"} for r in criteria):
         coverage = "explicit_value_conditions"
+    elif enabled(state):
+        coverage = "autonomous_evidence"
     else:
         coverage = "mechanical_only" if criteria else "undeclared"
     business = has_declared_acceptance(state)
+    plan_verified = all(s.requirements and s.verification == "verified" for s in state.plan.steps) if state.plan else None
     return {"coverage": coverage, "business_acceptance_declared": bool(business),
             "completion_scope": state.completion_scope,
-            "business_accepted": bool(state.completion_scope == "declared" and business and
-                                      state.status.value == "completed" and all(r["verified"] for r in criteria)),
+            "business_accepted": bool(state.completion_scope != "mechanical" and business and
+                                      state.status.value == "completed" and all(r["verified"] for r in criteria)
+                                      and plan_verified is not False),
+            "plan_process_verified": plan_verified,
             "declared_checks_passed": all(r["verified"] for r in criteria) if criteria else None,
+            "autonomous_checks_passed": (all(r["verified"] for r in criteria if r["scope"] == "autonomous")
+                                         if any(r["scope"] == "autonomous" for r in criteria) else None),
             "note": "Only the declared checks are verified. Existence, parsing, types and command success have different coverage; none proves undeclared business requirements."}
 
 

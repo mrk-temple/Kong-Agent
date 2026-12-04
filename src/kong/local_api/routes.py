@@ -35,6 +35,7 @@ def router():
         return {
             "product": "Kong Local Preview 0.0.0",
             "runtime_version": "0.5.0rc1",
+            "orchestrator": "langgraph",
             "schema": 1,
             "source_identity": json.loads(identity.read_text(encoding="utf-8"))[
                 "fingerprint_sha256"
@@ -119,6 +120,10 @@ def router():
     @api.get("/runs/{run_id}/context-trace")
     async def trace(run_id: str, request: Request):
         return await service(request).context_trace(run_id)
+
+    @api.post("/runs/{run_id}/memory-save/confirm")
+    async def memory_save_confirm(run_id: str, body: CandidateCommand, request: Request):
+        return await service(request).memory_save_confirm(run_id, body)
 
     @api.get("/commands/{command_id}")
     async def receipt(command_id: str, request: Request):

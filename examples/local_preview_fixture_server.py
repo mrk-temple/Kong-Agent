@@ -17,6 +17,7 @@ from kong.contracts import (
     PlanProposal,
     Plan,
     PlanStep,
+    StepRequirements,
     Criterion,
     Act,
     Action,
@@ -56,7 +57,17 @@ class FixtureModel(CompatibleModel):
                     plan=Plan(
                         goal="write browser-plan.txt",
                         rationale="bounded local fixture",
-                        steps=[PlanStep(id="write", title="写入确认文本")],
+                        steps=[PlanStep(
+                            id="verify",
+                            title="Verify the approved file",
+                            requirements=StepRequirements(
+                                tool_name="read_file",
+                                arguments_match={"path": "browser-plan.txt"},
+                                artifact_paths=["browser-plan.txt"],
+                                required_reads=["browser-plan.txt"],
+                                require_readback=True,
+                            ),
+                        )],
                         success_criteria=[criterion],
                     )
                 ),
@@ -71,10 +82,11 @@ class FixtureModel(CompatibleModel):
                         )
                     ]
                 ),
-                CompletePlanStep(step_id="write", evidence_ids=["a1"]),
-                FinalResponse(content="已完成实际文件验收。", evidence_ids=["a1"]),
+                Act(actions=[Action(name="read_file", arguments={"path": "browser-plan.txt"})]),
+                CompletePlanStep(step_id="verify", evidence_ids=["a2"]),
+                FinalResponse(content="已完成实际文件验收。", evidence_ids=["a2"]),
             ]
-            decision = decisions[min(self.count - 1, 3)]
+            decision = decisions[min(self.count - 1, len(decisions) - 1)]
         elif "CANCEL_FIXTURE" in text:
             if self.count == 1:
                 await asyncio.sleep(90)

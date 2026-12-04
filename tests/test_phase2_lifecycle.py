@@ -49,7 +49,9 @@ def test_plan_exact_approval_and_real_file(tmp_path):
                     plan=Plan(
                         goal="write result.txt",
                         rationale="bounded file task",
-                        steps=[PlanStep(id="write", title="write file")],
+                        steps=[PlanStep(id="write", title="write file", requirements={
+                            "tool_name": "write_file", "arguments_match": {"path": "result.txt", "content": "verified"},
+                            "evidence_scope": "event"})],
                         success_criteria=[criterion],
                     )
                 ),

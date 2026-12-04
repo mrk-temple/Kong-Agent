@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 from pydantic_core import PydanticCustomError
-from kong.completion_contracts import CompletionContract
+from kong.completion_contracts import CompletionContract, StepRequirements
 
 
 INVARIANT_MESSAGES = {
@@ -158,6 +158,8 @@ class PlanStep(Contract):
     title: str = Field(min_length=1)
     done: bool = False
     evidence_ids: list[str] = Field(default_factory=list)
+    requirements: StepRequirements | None = None
+    verification: Literal["legacy", "pending", "reported", "verified"] = "legacy"
 
 
 class Plan(Contract):
@@ -200,8 +202,8 @@ class Approval(Contract):
 class RunState(Contract):
     progress_paths: list[str] = Field(default_factory=list, max_length=512,
         description="Host-declared inspection resources; cleared when the goal changes.")
-    completion_scope: Literal["declared", "mechanical"] = Field(default="declared",
-        description="Host-owned scope. Mechanical completion never claims business acceptance.")
+    completion_scope: Literal["autonomous", "declared", "mechanical"] = Field(default="declared",
+        description="Host-owned scope. New AUTO runs use autonomous evidence checks; saved runs retain their scope.")
     completion_contract: CompletionContract | None = None
     contract_protected_versions: dict[str, str | None] = Field(default_factory=dict)
     contract_invalidated: bool = False
@@ -235,6 +237,8 @@ class Action(Contract):
 class FinalResponse(Contract):
     kind: Literal["respond"] = "respond"
     content: str = Field(min_length=1)
+    artifact_path: str | None = Field(default=None, min_length=1,
+        description="Deliver this verified UTF-8 workspace file verbatim instead of regenerating it in content. Requires fresh final read_file evidence.")
     evidence_ids: list[str] = Field(default_factory=list)
     criteria_evidence: dict[str, list[str]] = Field(default_factory=dict)
 

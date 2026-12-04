@@ -39,6 +39,14 @@ V0.5 在现有控制循环外增加长任务驱动、来源标注诊断和版本
 
 ## 决策协议
 
+核心调度使用 `runtime/graph.py` 中的 LangGraph `StateGraph`，不再由手写 `while` 分派决策：`prepare → model → authorize → execute（动作）→ transition → checkpoint`，再按 Run 状态继续或结束。权限与完成门仍由 Controller 持有。每个决策副作用前处理新输入；过期模型决策在执行前丢弃。
+
+LangGraph 不配置工具节点自动重试，也不另建图检查点数据库。`RunStore` 的原子快照、持久化动作意图和观察仍是恢复的唯一记录；恢复后进入新的决策轮，结果未知的副作用先核查，不通过图回放重跑。模型连接/限流等暂态错误有最多两次可见重试；协议错误只允许一次有预算的修复机会。取消子请求时转换为宿主停止，外部 driver 取消继续向上传播。
+
+新 AUTO Run 默认 `completion_scope=autonomous`；缺少预设答案不触发强验收暂停。`runtime/autonomous.py` 从真实文件写入记录识别产物，要求最后一次修改后的完整读回、当前字节版本、有效 JSON 和最终证据 ID。显式条件与合同继续严格检查；旧快照缺省值仍为 `declared`。自动检查不产生“用户已验收”权威。
+
+交互借鉴 [Claude Code 的收集上下文、行动、验证循环](https://code.claude.com/docs/en/how-claude-code-works) 和 [Codex 的自主推进原则](https://developers.openai.com/cookbook/examples/gpt-5/codex_prompting_guide)。节点与路由依据 [LangGraph Graph API](https://docs.langchain.com/oss/python/langgraph/graph-api)。DeepSeek 使用 [官方思考参数](https://api-docs.deepseek.com/guides/thinking_mode/) 与 [JSON Output](https://api-docs.deepseek.com/guides/json_mode/)，沿用 Kong JSON 决策协议，不发送原生 `tools`，因此不回传 `reasoning_content`；思考正文不进入审计或流式 UI。
+
 模型每轮必须返回恰好一个 `Decision`（`contracts.py`）：
 
 - `respond` — `FinalResponse` 完成提案，须过完成门；
@@ -48,7 +56,7 @@ V0.5 在现有控制循环外增加长任务驱动、来源标注诊断和版本
 - `ask` — `NeedUserInput` 暂停等待人工输入；
 - `complete_step` / `assess` — 计划步骤完成与进展评估。
 
-模型响应违反 Schema 抛 `ModelProtocolError`，**该轮不执行任何动作**。循环（`runtime/loop.py`）对每个决策记录 `decision` 事件 → 授权 → 被拒则写 `feedback` 事件并 `checkpoint` → 通过则执行或迁移，所有迁移再记为 `feedback` 事件。纯技能批量（每个动作都由宿主技能工具处理）可绕过执行门直接运行；混合技能与环境动作的批量被整体拒绝。
+模型响应违反 Schema 抛 `ModelProtocolError`，**该轮不执行任何动作**。执行图（`runtime/graph.py`）对每个决策记录 `decision` 事件 → 授权 → 被拒则写 `feedback` 事件并 `checkpoint` → 通过则执行或迁移，所有迁移再记为 `feedback` 事件。纯技能批量（每个动作都由宿主技能工具处理）可绕过执行门直接运行；混合技能与环境动作的批量被整体拒绝。
 
 角色区分：模型只产生 `decision` / `model_error` 事件；目标、`/approve`、`/resolve`、回答等只来自 `human` 事件；工具输出只进入 `action_intent` / `observation` 事件，永远不构成对话轮次。
 

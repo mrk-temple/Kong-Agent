@@ -27,12 +27,28 @@ class ThreadCreate(Command):
     title: str = Field(default="新对话", max_length=120)
 
 
+class MemorySaveRequest(DTO):
+    content: str = Field(min_length=1, max_length=6000)
+    category: str = Field(default="fact", min_length=1, max_length=100)
+    kind: Literal["semantic", "episodic"] = "semantic"
+    sensitivity: Literal["public", "personal", "sensitive", "secret"] = "personal"
+    bottle_id: str = "personal-memory"
+
+
+class TaskTemplate(DTO):
+    kind: Literal["csv_row_count"] = "csv_row_count"
+    source: str = Field(min_length=1, max_length=2000)
+    target: str = Field(default="summary.json", min_length=1, max_length=2000)
+
+
 class RunCreate(Command):
     text: str = Field(min_length=1, max_length=16000)
     intent: Literal["chat", "task"]
     mode: Literal["fast", "auto", "plan"] = "auto"
     acceptance: list[Criterion] = Field(default_factory=list, max_length=50)
     completion_contract: CompletionContract | None = None
+    memory_save: MemorySaveRequest | None = None
+    task_template: TaskTemplate | None = None
 
 
 class InputCommand(Command):
@@ -88,5 +104,14 @@ class ModelSetup(Command):
     base_url: str = Field(max_length=1000)
     model: str = Field(min_length=1, max_length=200)
     api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
+    api_key_file: str | None = Field(default=None, max_length=4000)
+    api_key_label: Literal["deepseek", "mimo"] | None = None
     stream: StrictBool = False
     json_mode: StrictBool = True
+    decision_transport: Literal["auto", "json", "native_tools"] = "auto"
+    enable_thinking: StrictBool | None = None
+    thinking_mode: Literal["enabled", "disabled"] | None = None
+    reasoning_effort: Literal["low", "high", "max"] | None = None
+    timeout: float = Field(default=180, gt=0, le=600)
+    max_tokens: int = Field(default=8192, ge=128, le=131072)
+    context_window_tokens: int = Field(default=65536, gt=0)

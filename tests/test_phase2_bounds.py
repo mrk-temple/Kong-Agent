@@ -138,6 +138,7 @@ def test_stream_200_receipt_is_real_and_precedes_protocol_parse():
             assert response.content == "流式中文" and stages == [
                 "dispatched",
                 "delivered",
+                "response_received",
             ]
             assert model.last_usage["total_tokens"] == 15
 

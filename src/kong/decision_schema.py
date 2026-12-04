@@ -61,7 +61,7 @@ def decision_schema(state=None, history=None):
     definitions["Criterion"] = {"oneOf": [{"$ref": reference} for reference in mapping.values()]}
     # Approval, step completion and revisions belong to the controller. Legacy
     # parser/snapshot models still accept and sanitize these saved fields.
-    for name, fields in {"Plan": ("revision", "approved_revision"), "PlanStep": ("done", "evidence_ids")}.items():
+    for name, fields in {"Plan": ("revision", "approved_revision"), "PlanStep": ("done", "evidence_ids", "verification")}.items():
         for key in fields:
             definitions[name]["properties"].pop(key, None)
     for variant in schema["oneOf"]:

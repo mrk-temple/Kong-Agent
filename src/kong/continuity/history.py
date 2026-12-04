@@ -22,6 +22,8 @@ class HistorySelector:
             kind="state", thread_id=thread_id, run_id=run_id, event_id=f"{run_id}:goal", path="state.goal"))]
         for index, event in enumerate(snapshot.history.events):
             role, content = None, None
+            source = ContextSource(kind="event", thread_id=thread_id, run_id=run_id, event_index=index,
+                                   event_id=f"{run_id}:event:{index}", path=f"history.events[{index}]")
             if event.type == "human" and event.payload.get("command") in {"answer", "discuss", "resolve_interrupted_action"}:
                 role, content = "user", event.payload.get("text")
             elif event.type == "decision":
@@ -40,10 +42,15 @@ class HistorySelector:
                                    in {"completion_gate_passed", "plan_discussion"} for e in following)
                     if accepted:
                         role, content = "assistant", decision.get("content")
+                        if decision.get("artifact_path") and any(
+                            e.type == "feedback" and e.payload.get("transition", {}).get("reason") == "completion_gate_passed"
+                            for e in following
+                        ):
+                            content = snapshot.state.final_output
+                            source = ContextSource(kind="state", thread_id=thread_id, run_id=run_id,
+                                event_id=f"{run_id}:final_output", path="state.final_output")
             if isinstance(content, str) and content and role:
-                messages.append(ConversationMessage(role=role, content=content, source=ContextSource(
-                    kind="event", thread_id=thread_id, run_id=run_id, event_index=index,
-                    event_id=f"{run_id}:event:{index}", path=f"history.events[{index}]")))
+                messages.append(ConversationMessage(role=role, content=content, source=source))
         return messages
 
     def select(self, thread: Thread, current_run_id: str) -> tuple[list[ConversationMessage], list[str]]:

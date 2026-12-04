@@ -29,6 +29,9 @@ def has_declared_acceptance(state):
 
 
 def acceptance_problem(state, history):
+    from kong.runtime.autonomous import enabled
+    if enabled(state):
+        return None
     has_environment_conditions = bool(state.success_criteria or state.completion_contract or
         state.plan and state.plan.success_criteria)
     has_environment_action = any(observation.effect != "read" or not observation.success for observation in history.observations)

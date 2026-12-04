@@ -16,7 +16,8 @@ def run(test):
     return asyncio.run(test())
 
 
-def test_missing_task_acceptance_never_calls_model(tmp_path):
+@pytest.mark.parametrize("mode", ["fast", "plan"])
+def test_explicit_modes_missing_task_acceptance_never_call_model(tmp_path, mode):
     async def check():
         model = ScriptedModel([Respond(kind="respond", content="请提供验收条件")])
         async with ApplicationService(tmp_path, model_factory=lambda: model) as app:
@@ -39,6 +40,7 @@ def test_missing_task_acceptance_never_calls_model(tmp_path):
                             command_id="missing",
                             text="交付环境",
                             intent="task",
+                            mode=mode,
                             acceptance=acceptance,
                         ),
                     )
@@ -65,6 +67,7 @@ def test_chat_idempotency_and_restart(tmp_path):
             detail = await app.run_detail(first["run_id"])
             assert detail["outcome_kind"] == "answer_finished"
             assert detail["messages"][-1]["content"] == "你好"
+            assert detail["memory_save"]["status"] == "not_requested"
             assert model.calls == 1
         async with ApplicationService(
             tmp_path, model_factory=lambda: ScriptedModel([])

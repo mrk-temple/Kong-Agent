@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 from uuid import uuid4, uuid5, NAMESPACE_URL
 from pydantic import SecretStr
-from kong.application.contracts import AppError
+from kong.application.contracts import AppError, MemoryCreate
 from kong.application.events import EventStore
 from kong.application.memory_admin import MemoryAdmin
 from kong.application.runtime_factory import RuntimeFactory
@@ -25,6 +25,37 @@ def payload_hash(value):
     return hashlib.sha256(
         json.dumps(value, ensure_ascii=False, sort_keys=True, default=str).encode()
     ).hexdigest()
+
+
+def bounded_preview(value, limit=8000):
+    encoded = json.dumps(value, ensure_ascii=False, default=str)
+    if len(encoded) <= limit:
+        return value
+    if isinstance(value, dict):
+        items = list(value.items())[:30]
+        budget = max(64, min(2000, limit // max(1, len(items))))
+        result = {key: bounded_preview(item, budget) for key, item in items}
+        if len(value) > len(items):
+            result["_truncated"] = True
+        return result
+    return {"preview": (value if isinstance(value, str) else encoded)[:limit], "truncated": True}
+
+
+def public_runtime_event(event):
+    allowed = {"action_id", "id", "tool", "operation", "reason", "category", "status_code",
+               "received_chars", "decision_chars", "revision", "kind", "pending_action_ids",
+               "success", "outcome_unknown", "elapsed_seconds", "attempt", "limit",
+               "delay_seconds", "error", "retryable", "diagnostics", "response", "json_mode", "validation"}
+    return {**event, "data": {key: value for key, value in event.get("data", {}).items() if key in allowed}}
+
+
+def run_payload(body, **scope):
+    value = body.model_dump(mode="json")
+    # Preserve pre-upgrade idempotency digests for commands without new options.
+    for key in ("memory_save", "task_template"):
+        if value[key] is None:
+            value.pop(key)
+    return {**scope, **value}
 
 
 class ApplicationService:
@@ -55,9 +86,20 @@ class ApplicationService:
             if self.config is None and config_file.exists():
                 saved = json.loads(config_file.read_text(encoding="utf-8"))
                 self.provider = saved.pop("provider", "compatible")
+                # Previous GUI versions always wrote 1400/45, including for
+                # thinking models. Upgrade only that known legacy pair on the
+                # official DeepSeek endpoint; explicit/custom budgets stay intact.
+                from urllib.parse import urlsplit
+                if (urlsplit(saved.get("base_url", "")).hostname == "api.deepseek.com"
+                        and saved.get("max_tokens") == 1400 and saved.get("timeout") == 45):
+                    saved.update(max_tokens=8192, timeout=180)
                 self.config = ModelConfig(
                     **saved, api_key=SecretStr(os.environ.get("KONG_API_KEY", ""))
                 )
+            elif self.config and self.config.api_key_file:
+                self.provider = "DeepSeek" if self.config.api_key_label == "deepseek" else "MiMo"
+                config_file.write_text(json.dumps({**self.config.model_dump(mode="json"),
+                    "provider": self.provider}, ensure_ascii=False), encoding="utf-8")
             for entry in self.factory.store.list_runs():
                 if entry["run_id"] == "0" * 32:
                     continue
@@ -119,23 +161,7 @@ class ApplicationService:
         key = "runtime:" + event["run_id"]
         if event["sequence"] <= self.events.offset(key):
             return
-        allowed = {
-            "action_id",
-            "tool",
-            "reason",
-            "category",
-            "status_code",
-            "received_chars",
-            "decision_chars",
-            "revision",
-            "kind",
-            "pending_action_ids",
-        }
-        safe = {
-            key: value for key, value in event.get("data", {}).items() if key in allowed
-        }
-        safe_event = {key: value for key, value in event.items() if key != "data"}
-        safe_event["data"] = self.clean(safe)
+        safe_event = self.clean(public_runtime_event(event))
         self.events.append(
             "runtime." + kind,
             {"runtime_event": safe_event},
@@ -236,12 +262,21 @@ class ApplicationService:
         if not body.text.strip():
             raise AppError("invalid_input", "输入不能为空。", 422)
         self.factory.threads.get(thread_id)
-        state = create_run_state(body.text)
+        from kong.application.task_templates import prepare_run
+        # Duplicate commands are identified before inspecting a potentially changed source.
+        payload = run_payload(body, route="run", thread_id=thread_id)
+        if self.events.db.execute("SELECT 1 FROM commands WHERE id=?", (body.command_id,)).fetchone():
+            previous = self.events.claim(body.command_id, payload_hash(payload))
+            if previous["status"] == "unknown":
+                raise AppError("action_unknown", "上次操作结果未知，请先读取状态；不会自动重发。")
+            return previous
+        body = prepare_run(body, self.factory.workspace)
+        state = create_run_state(body.text, body.mode)
         state.success_criteria, state.completion_contract = (
             body.acceptance,
             body.completion_contract,
         )
-        if body.intent == "task" and not has_declared_acceptance(state):
+        if body.intent == "task" and body.mode != "auto" and not has_declared_acceptance(state):
             raise AppError(
                 "acceptance_required",
                 "任务需要你确认的强验收条件，例如目标文件与准确内容。输入已保留。",
@@ -255,6 +290,8 @@ class ApplicationService:
             )
             self._attach(runtime)
             self.events.intent(runtime.state.run_id, body.intent)
+            if body.memory_save:
+                self.events.memory_request(runtime.state.run_id, body.memory_save.model_dump(mode="json"))
             receipt = {
                 "command_id": body.command_id,
                 "status": "accepted",
@@ -269,7 +306,7 @@ class ApplicationService:
             raise AppError("model_unconfigured", "先配置模型，再开始对话。", 422)
         return await self._command(
             body.command_id,
-            {"route": "run", "thread_id": thread_id, **body.model_dump(mode="json")},
+            payload,
             operation,
         )
 
@@ -321,6 +358,10 @@ class ApplicationService:
             if state.status == Status.COMPLETED and intent == "chat"
             else "pending"
         )
+        if outcome == "task_accepted" and state.completion_scope == "autonomous" and not has_declared_acceptance(state):
+            outcome = "task_completed"
+        if outcome in {"task_accepted", "task_completed"} and state.plan and any(s.verification != "verified" for s in state.plan.steps):
+            outcome = "task_review_required"
         messages = (
             [
                 entry.model_dump(mode="json")
@@ -331,6 +372,9 @@ class ApplicationService:
             if not changed
             else []
         )
+        memory_save = self.memory_save_status(run_id)
+        # Host notices are separate structured fields. Prefixing them to the
+        # assistant's output corrupts code-only, SVG and JSON deliverables.
         observations = [
             {
                 "action_id": entry.action_id,
@@ -338,10 +382,19 @@ class ApplicationService:
                 "success": entry.success,
                 "error": entry.error,
                 "effect": entry.effect,
+                **({"arguments": bounded_preview(self.clean(entry.action.arguments)),
+                    "output": bounded_preview(self.clean(entry.output))} if not changed else {}),
             }
             for entry in runtime.history.observations
         ]
         from kong.reporting import run_report
+        latest = next((event for event in reversed(runtime.history.events)
+                       if event.type in {"decision", "model_error"}), None)
+        model_error = ({"category": latest.payload.get("category", "other"),
+                        "message": latest.payload.get("error", "模型调用失败"),
+                        "diagnostics": latest.payload.get("diagnostics", [])}
+                       if not changed and state.status == Status.WAITING_USER
+                       and latest and latest.type == "model_error" else None)
 
         return self.clean(
             {
@@ -354,6 +407,7 @@ class ApplicationService:
                 "phase": state.phase.value,
                 "turn_count": state.turn_count,
                 "outcome_kind": outcome,
+                "memory_save": memory_save,
                 "pending_question": state.pending_question
                 if not changed
                 else "记忆已变化，请提供完整新目标。",
@@ -367,6 +421,9 @@ class ApplicationService:
                 "fresh_required": changed,
                 "messages": messages,
                 "observations": observations,
+                "run_events": [public_runtime_event(event.model_dump(mode="json"))
+                               for event in runtime.run_events[-256:]] if not changed else [],
+                "model_error": model_error,
                 "stop_reason": state.stop_reason,
                 "metrics": runtime.metrics.model_dump(mode="json"),
                 "report": run_report(runtime)
@@ -432,6 +489,11 @@ class ApplicationService:
                             "fresh_required", "记忆已变化，需提供完整新目标。"
                         )
                     self._busy(runtime.thread.thread_id, excluding=run_id)
+                    # Runtimes hold a model configuration snapshot. A retry after
+                    # editing settings must use the new budget/key, not that stale copy.
+                    if self.config and not self.model_factory and body.kind != "reject":
+                        runtime.model = self._model()
+                        runtime.model.engine = runtime.context_engine
                     runtime.human(body.kind, text=body.text, revision=body.revision)
                 if runtime.state.status == Status.RUNNING:
                     self._schedule(runtime)
@@ -449,12 +511,22 @@ class ApplicationService:
 
     async def fresh(self, run_id, body):
         runtime = self._runtime(run_id)
-        state = create_run_state(body.text)
+        from kong.application.task_templates import prepare_run
+        payload = run_payload(body, route="fresh", run_id=run_id)
+        if self.events.db.execute("SELECT 1 FROM commands WHERE id=?", (body.command_id,)).fetchone():
+            previous = self.events.claim(body.command_id, payload_hash(payload))
+            if previous["status"] == "unknown":
+                raise AppError("action_unknown", "上次操作结果未知，请先读取状态；不会自动重发。")
+            return previous
+        if body.mode != runtime.state.mode.value:
+            raise AppError("mode_mismatch", "记忆变更后的新运行保持原模式；切换模式请另开任务。", 422)
+        body = prepare_run(body, self.factory.workspace)
+        state = create_run_state(body.text, body.mode)
         state.success_criteria, state.completion_contract = (
             body.acceptance,
             body.completion_contract,
         )
-        if body.intent == "task" and not has_declared_acceptance(state):
+        if body.intent == "task" and body.mode != "auto" and not has_declared_acceptance(state):
             raise AppError(
                 "acceptance_required", "新任务仍需要你确认的强验收条件。", 422
             )
@@ -467,10 +539,14 @@ class ApplicationService:
                 )
                 self._attach(fresh)
                 fresh.state.success_criteria = body.acceptance
+                fresh.state.requires_evidence = body.intent == "task"
+                fresh.state.completion_scope = ("autonomous" if body.mode == "auto" and not (body.acceptance or body.completion_contract) else "declared")
                 if body.completion_contract:
                     fresh.set_completion_contract(body.completion_contract)
                 fresh.save()
                 self.events.intent(fresh.state.run_id, body.intent)
+                if body.memory_save:
+                    self.events.memory_request(fresh.state.run_id, body.memory_save.model_dump(mode="json"))
                 self._schedule(fresh)
                 return {
                     "command_id": body.command_id,
@@ -480,7 +556,7 @@ class ApplicationService:
 
         return await self._command(
             body.command_id,
-            {"route": "fresh", "run_id": run_id, **body.model_dump()},
+            payload,
             operation,
         )
 
@@ -523,6 +599,51 @@ class ApplicationService:
             operation,
             recoverable=True,
         )
+
+    def memory_save_status(self, run_id):
+        draft = self.events.memory_request(run_id)
+        if draft is None:
+            return {"status": "not_requested", "message": "本轮未保存长期记忆；聊天答复不构成 Core 保存回执。"}
+        command = "save-request:" + run_id
+        try:
+            receipt = self.events.receipt(command)
+        except AppError as error:
+            if error.code != "not_found":
+                raise
+            receipt = {"status": "awaiting_confirmation"}
+        messages = {
+            "awaiting_confirmation": "待你确认保存；尚未写入长期记忆。",
+            "committed": "已保存到 Core（以记录编号和修订回执为准）。",
+            "partial": "Core 记录已保存，加入记忆瓶未完成；确认重试仅恢复加入步骤。",
+            "failed": "保存失败；请检查原因后创建新的保存请求。",
+            "unknown": "保存结果未知；请先检查记录与回执，不会自动重发。",
+        }
+        return {"request_id": run_id, "draft": draft, "digest": payload_hash(draft),
+                **receipt, "command_id": command, "message": messages[receipt["status"]]}
+
+    async def memory_save_confirm(self, run_id, body):
+        self._runtime(run_id)
+        request = self.memory_save_status(run_id)
+        if request["status"] == "not_requested":
+            raise AppError("not_found", "此运行没有保存请求。", 404)
+        if body.approved_digest != request["digest"]:
+            raise AppError("approval_changed", "请审阅当前保存内容后确认。")
+        save = MemoryCreate(command_id=request["command_id"], **request["draft"])
+
+        async def operation():
+            try:
+                receipt = await self.admin.remember(save)
+            except AppError as error:
+                # Core policy/authorization failures are definite; other failures stay unknown.
+                if error.code not in {"invalid_bottle", "memory_policy", "forbidden", "not_found", "revision_conflict"}:
+                    raise
+                return {"command_id": save.command_id, "status": "failed", "error": error.dto()}
+            await self.sync_memory_events()
+            return receipt
+
+        await self._command(save.command_id, {"route": "save_request", "run_id": run_id,
+                            "digest": request["digest"]}, operation, recoverable=True)
+        return self.memory_save_status(run_id)
 
     async def _memory_mutation(self, command, payload, method, *args, **kwargs):
         async def operation():
@@ -629,7 +750,18 @@ class ApplicationService:
             "api_key_configured": bool(
                 self.config and self.config.api_key.get_secret_value()
             ),
+            "api_key_file": self.config.api_key_file if self.config else None,
+            "api_key_label": self.config.api_key_label if self.config else None,
             "stream": self.config.stream if self.config else False,
+            "json_mode": self.config.json_mode if self.config else True,
+            "decision_transport": self.config.decision_transport if self.config else "auto",
+            "effective_decision_transport": self.config.effective_decision_transport if self.config else "json",
+            "thinking_mode": self.config.thinking_mode if self.config else None,
+            "reasoning_effort": self.config.reasoning_effort if self.config else None,
+            "enable_thinking": self.config.enable_thinking if self.config else None,
+            "max_tokens": self.config.max_tokens if self.config else 8192,
+            "timeout": self.config.timeout if self.config else 180,
+            "context_window_tokens": self.config.context_window_tokens if self.config else 65536,
         }
 
     async def configure_model(self, body):
@@ -640,15 +772,17 @@ class ApplicationService:
             if self.config
             else SecretStr(os.environ.get("KONG_API_KEY", ""))
         )
-        config = ModelConfig(
-            base_url=body.base_url,
-            model=body.model,
-            api_key=key,
-            stream=body.stream,
-            json_mode=body.json_mode,
-            timeout=45,
-            max_tokens=1400,
-        )
+        values = self.config.model_dump() if self.config else {"timeout": 180, "max_tokens": 8192}
+        values.update(body.model_dump(exclude={"command_id", "provider", "api_key"}, exclude_unset=True))
+        if body.api_key and body.api_key.get_secret_value() and "api_key_file" not in body.model_fields_set:
+            values.update(api_key_file=None, api_key_label=None)
+        # A caller changing dialect explicitly retires the other provider switch.
+        if body.thinking_mode is not None and "enable_thinking" not in body.model_fields_set:
+            values["enable_thinking"] = None
+        if body.enable_thinking is not None and "thinking_mode" not in body.model_fields_set:
+            values["thinking_mode"] = None
+        config = ModelConfig(**values, api_key=key)
+        key = config.api_key
 
         async def operation():
             if self.config and self.config.api_key.get_secret_value():
@@ -679,9 +813,7 @@ class ApplicationService:
             from kong.models.base import ModelError
 
             try:
-                model = CompatibleModel(
-                    self.config.model_copy(update={"max_tokens": 128, "stream": False})
-                )
+                model = CompatibleModel(self.config.model_copy(deep=True))
                 await model.generate(
                     Context(
                         messages=[

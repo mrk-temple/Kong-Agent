@@ -83,15 +83,19 @@ def run_report(runtime):
                 "verified_credit_count":len(state.progress_state.verified_credit_keys),
                 "verified_criteria_count":sum(c["verified"] for c in criteria), "declared_criteria_count":len(criteria),
                 "goal_progress_measured":False,
-                "note":"Activity never directly renews a lease. Bounded declared-resource reads and newly verified requirements earn scheduling credit; undeclared exploration earns at most one. This does not measure undeclared semantic correctness."}
+                "note":"Activity never directly renews a lease. AUTO workspace file reads and declared-resource reads earn credit once per resource; newly verified requirements also earn credit. Other undeclared exploration earns at most one. This does not measure semantic correctness."}
     from kong.runtime.verification_reporting import verification_summary, closure_summary
     return {"schema_version":1, "generated_at":datetime.now(timezone.utc).isoformat(),
         "run_id":state.run_id, "status":state.status.value, "goal":state.goal,
+        "orchestrator":"langgraph",
         "model_claim":state.final_output, "stop_reason":state.stop_reason,
         "pending_question":state.pending_question, "pending_action_id":runtime.pending_action_id,
         "pending_action_ids":runtime.pending_action_ids,
         "last_event_sequence":runtime.run_events[-1].sequence if runtime.run_events else None,
         "artifacts":files, "criteria":criteria,
+        "plan_steps":[{"id":s.id, "done":s.done, "verification":s.verification,
+                       "requirements":s.requirements.model_dump(mode="json") if s.requirements else None,
+                       "evidence_ids":s.evidence_ids} for s in state.plan.steps] if state.plan else [],
         "unverified":[c["description"] for c in criteria if not c["verified"]] +
             (["未配置确定性验收条件；成功工具证据不等于目标语义正确。"] if not criteria else []),
         "scope_note":"仅检查显式条件与已记录证据；未声明的任务要求、视觉质量、工具外写入未自动验证。文件状态以摘要生成时间为准。",

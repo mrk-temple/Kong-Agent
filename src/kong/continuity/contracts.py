@@ -85,7 +85,7 @@ class WorkingSet(Contract):
 
 
 class ContextPacket(Contract):
-    """Exactly the messages passed to one generate(), plus inspectable provenance."""
+    """Host input to generate() plus provenance; adapters may project transport syntax."""
     thread_id: str
     run_id: str
     turn: int

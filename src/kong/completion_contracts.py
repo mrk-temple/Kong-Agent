@@ -12,6 +12,29 @@ class Declaration(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True, strict=True)
 
 
+class StepRequirements(Declaration):
+    """Proposed by the model, authoritative only after exact plan approval."""
+    version: Literal[1] = 1
+    tool_name: str = Field(min_length=1, max_length=200)
+    operation: str = Field(default="run", min_length=1, max_length=200)
+    arguments_match: dict[str, Any] = Field(min_length=1)
+    evidence_scope: Literal["current", "event"] = "current"
+    artifact_paths: list[str] = Field(default_factory=list, max_length=100)
+    required_reads: list[str] = Field(default_factory=list, max_length=100)
+    require_readback: bool = False
+
+    @model_validator(mode="after")
+    def bounded_verification(self):
+        if self.evidence_scope == "current" and not self.artifact_paths:
+            raise ValueError("Current step evidence requires explicit artifact paths")
+        if self.require_readback and (self.tool_name != "read_file" or not self.required_reads
+                                     or self.evidence_scope != "current"):
+            raise ValueError("Readback requires current read_file evidence and required_reads")
+        if not set(self.required_reads) <= set(self.artifact_paths):
+            raise ValueError("Required reads must be version-bound artifact paths")
+        return self
+
+
 class JsonField(Declaration):
     name: str = Field(min_length=1, max_length=200)
     type: Literal["string", "integer", "number", "boolean", "object", "array", "array_string", "array_integer", "null"]

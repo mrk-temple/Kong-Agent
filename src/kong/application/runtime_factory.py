@@ -67,11 +67,13 @@ class RuntimeFactory:
             memory_bridge=self.bridge(),
             memory_capture=False,
             permissions=self.permissions,
-            model_retry_limit=0,
+            model_retry_limit=2,
             on_event=events,
             completion_contract=body.completion_contract,
+            completion_scope="autonomous" if body.mode == "auto" and not (body.acceptance or body.completion_contract) else "declared",
         )
         runtime.state.success_criteria = body.acceptance
+        runtime.state.requires_evidence = body.intent == "task"
         runtime.save()
         return runtime
 
@@ -86,7 +88,7 @@ class RuntimeFactory:
             memory_bridge=self.bridge(),
             memory_capture=False,
             permissions=self.permissions,
-            model_retry_limit=0,
+            model_retry_limit=2,
             on_event=events,
         )
 

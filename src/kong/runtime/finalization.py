@@ -46,6 +46,12 @@ def remaining_steps(state, results, failed, output_failed, *, acceptance_require
     if any(result["kind"] in {"protected", "binding", "version", "completion"} for result in failed):
         return [{"kind": "ask", "reason": "Resolve the failed host requirement; do not modify protected sources or replace the contract."}]
     steps = []
+    for result in failed:
+        if result["kind"] == "auto_readback":
+            steps.append({"kind": "verify_artifact", "path": result["path"],
+                          "issues": result.get("issues", []),
+                          "action": {"name": "read_file", "arguments": {"path": result["path"]}},
+                          "instruction": "Inspect the current complete output after all edits; fix invalid JSON if reported, then read back again. Do not ask the user to prewrite the final answer."})
     if output_failed:
         steps.append({"kind": "repair_artifact", "paths": [r.get("path") for r in failed if r["kind"] in
                       {"artifact", "file_exists", "file_contains", "file_equals", "file_json"}],
@@ -115,7 +121,8 @@ def handoff_read_prerequisites(state, history, workspace):
 def completion_guidance(gate, state, history):
     # Do not encourage environment work before approval, after changed input, or
     # when an interrupted intent still needs explicit resolution.
-    if (not (state.completion_contract or state.success_criteria or state.plan) or state.contract_invalidated
+    from kong.runtime.autonomous import enabled
+    if (not (state.completion_contract or state.success_criteria or state.plan or enabled(state)) or state.contract_invalidated
             or state.requires_replan or state.pending_approval or state.mode.value == "plan" and
             (not state.plan or state.plan.approved_revision != state.plan.revision)):
         return None
@@ -208,6 +215,11 @@ def rejection_feedback(gate, state, decision, history, problems):
         (historical if criterion.evidence_scope == "event" else valid).update(ids)
     final_commands = {"command:" + command.id for command in state.completion_contract.commands if command.verify_final} if state.completion_contract else set()
     for result in results:
+        if result["scope"] == "autonomous":
+            if result["verified"]:
+                valid.update(result["evidence_ids"])
+                by_criterion[result["id"]] = result["evidence_ids"]
+            continue
         if result["scope"] != "contract":
             continue
         ids = result["evidence_ids"]
@@ -238,14 +250,21 @@ def rejection_feedback(gate, state, decision, history, problems):
     binding_only = {result["id"] for result in results if not result["verified"]
                     and result["kind"] == "evidence" and by_criterion.get(result["id"])}
     failed = [result for result in results if not result["verified"] and result["id"] not in binding_only]
-    output_failed = any(result["kind"] in {"artifact", "aggregate", "file_exists", "file_contains", "file_equals", "file_json"} for result in failed)
+    output_failed = any(result["kind"] in {"artifact", "aggregate", "file_exists", "file_contains", "file_equals", "file_json"}
+                        or any(issue.get("code") == "auto.invalid_json" for issue in result.get("issues", [])) for result in failed)
     uncertain_checks = any(result["kind"] in {"command", "tool_success", "tool_result", "protected", "binding"} for result in failed)
     additional_tool = bool(failed) or (state.requires_evidence and not successful) or bool(history.observations and not history.observations[-1].success)
+    artifact_read_required = bool(decision.artifact_path and any(
+        problem.startswith("Artifact delivery requires") for problem in problems))
+    if artifact_read_required:
+        additional_tool = True
     mutation = True if output_failed else None if uncertain_checks else False
     acceptance_required = any(p.startswith("Acceptance conditions required:") for p in problems)
     if acceptance_required:
         additional_tool, mutation = False, False
         next_action = "Ask the caller for missing acceptance conditions. Do not submit completion, invent conditions, or repeat tools."
+    elif artifact_read_required:
+        next_action = "Read artifact_path fully with read_file after the last edit, then bind that actual successful observation ID in respond.evidence_ids. Do not rewrite an unchanged file to manufacture progress."
     elif additional_tool:
         next_action = "Follow the failed requirement issues and remaining_steps. Run required commands before final readback; use the declared fresh_python flag. Do not repeat verified work or mutate protected sources."
     elif state.plan and not all(step.done for step in state.plan.steps):

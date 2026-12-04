@@ -21,6 +21,12 @@ from kong.tools.defaults import default_registry
 from kong.workspace import Workspace
 
 
+class ConfigPathAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        setattr(namespace, self.dest, values)
+        namespace.config_explicit = True
+
+
 HELP = """命令：
   /plan                 查看当前计划与修订号
   /approve <修订号>      批准所展示的这一版计划
@@ -290,7 +296,8 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--allow-process", action="store_true",
                         help="启用本次启动的本机命令执行（用户权限，非工作区沙箱）；恢复时需再次显式携带")
     result.add_argument("--workspace", type=Path, default=Path.cwd())
-    result.add_argument("--config", type=Path, default=Path("kong.local.toml"))
+    result.set_defaults(config_explicit=False)
+    result.add_argument("--config", type=Path, default=Path("kong.local.toml"), action=ConfigPathAction)
     result.add_argument("--profile", help="TOML model profile: deepseek / relay / local / lmstudio")
     result.add_argument("--stream", action="store_true", help="启用模型 SSE 流；完整校验前不执行动作")
     result.add_argument("--events-json", action="store_true", help="以 JSON Lines 输出版本化运行事件（搭配 --no-interactive）")
@@ -333,8 +340,8 @@ def parser() -> argparse.ArgumentParser:
     run.add_argument("--criteria", type=Path, help="JSON array of Criterion contracts")
     run.add_argument("--completion-contract", type=Path, help="调用方提供的代码/数据任务完成合同 JSON")
     run.add_argument("--task-family", choices=["code", "data"], help="显式代码/数据入口；必须提供同类完成合同")
-    run.add_argument("--completion-scope", choices=["declared", "mechanical"], default="declared",
-                     help="默认需要声明验收条件；mechanical 仅结束机械检查，不确认业务完成")
+    run.add_argument("--completion-scope", choices=["autonomous", "declared", "mechanical"],
+                     help="AUTO 默认自主执行并检查证据；declared 使用显式验收；mechanical 仅结束机械检查")
     run.add_argument("--progress-path", action="append", default=[],
                      help="调用方声明的检查文件或目录；可重复指定，为有界探索提供续租依据")
     resume = commands.add_parser("resume", help="恢复一个已保存任务")
@@ -566,7 +573,12 @@ async def _runtime_main(args, default_registry) -> int:
                               thread_id=args.thread, on_event=events, progress_paths=args.progress_path,
                               memory_store=None if args._memory_bridge else MemoryStore(args.global_memory_db), project_id=args.project_id, **runtime_options)
         configure(runtime)
-        runtime.state.completion_scope = args.completion_scope
+        if args.completion_scope:
+            if args.completion_scope == "autonomous" and runtime.state.mode != Mode.AUTO:
+                raise ValueError("Autonomous completion requires AUTO mode")
+            runtime.state.completion_scope = args.completion_scope
+        elif args.criteria or completion_contract:
+            runtime.state.completion_scope = "declared"
         if args.criteria:
             from pydantic import TypeAdapter
             from kong.contracts import Criterion

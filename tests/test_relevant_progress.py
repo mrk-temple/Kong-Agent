@@ -76,7 +76,7 @@ def test_new_verified_condition_is_credit_but_static_authority_is_not(tmp_path):
 
 
 def test_unknown_scope_exploration_is_bounded(tmp_path):
-    rt = make(tmp_path)
+    rt = make(tmp_path, completion_scope="declared")
     for index in range(4):
         (tmp_path / str(index)).write_text(str(index))
         asyncio.run(rt._actions(read(str(index))))

@@ -1,6 +1,7 @@
 """Schema-only diagnostics: never echo values, dynamic keys, or validator text."""
 from typing import get_args
 import re
+from json import JSONDecodeError
 
 from pydantic import ValidationError
 from pydantic_core import ErrorType
@@ -9,6 +10,10 @@ from kong.contracts import DECISION_ADAPTER, INVARIANT_MESSAGES
 
 
 def protocol_diagnostics(error: Exception) -> list[dict[str, str]]:
+    if isinstance(error, JSONDecodeError):
+        # Positions help repairs without disclosing the response or parser message.
+        return [{"path": "$", "code": "invalid_json", "line": str(error.lineno),
+                 "column": str(error.colno), "offset": str(error.pos)}]
     if not isinstance(error, ValidationError):
         code = {"JSONDecodeError": "invalid_json", "KeyError": "missing_envelope_field",
                 "IndexError": "missing_choice", "TypeError": "invalid_envelope_type"}.get(
@@ -51,7 +56,8 @@ def repair_feedback(diagnostics):
     """Short schema-only repair guidance; no model values or dynamic keys."""
     schema = DECISION_ADAPTER.json_schema()
     fields = {key for node in schema["$defs"].values() for key in node.get("properties", {})}
-    codes = set(get_args(ErrorType)) | set(INVARIANT_MESSAGES) | {"invalid_json", "validation_error"}
+    codes = set(get_args(ErrorType)) | set(INVARIANT_MESSAGES) | {"invalid_json", "validation_error",
+        "native_calls_required", "native_unknown_function", "native_mixed_control"}
     errors = []
     for diagnostic in diagnostics[:4]:
         if not isinstance(diagnostic, dict):
@@ -64,6 +70,16 @@ def repair_feedback(diagnostics):
         code = diagnostic.get("code")
         code = code if isinstance(code, str) and code in codes else "validation_error"
         item = {"path": path, "code": code}
+        for position in ("line", "column", "offset"):
+            value = diagnostic.get(position)
+            if isinstance(value, str) and value.isdecimal() and len(value) <= 9:
+                item[position] = value
+        if code == "native_calls_required":
+            item["hint"] = "Use native tool_calls. Submit final answers with kong_respond and real evidence IDs."
+        elif code == "native_unknown_function":
+            item["hint"] = "Use only the supplied native function names."
+        elif code == "native_mixed_control":
+            item["hint"] = "Call one kong_ control function alone, separate from environment tool calls."
         if code in INVARIANT_MESSAGES:
             item["hint"] = INVARIANT_MESSAGES[code]
         if code in {"union_tag_not_found", "union_tag_invalid"}:

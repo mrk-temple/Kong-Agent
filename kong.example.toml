@@ -1,16 +1,62 @@
-# Copy to kong.local.toml. Keys are read only from the named environment variable.
+# Copy to kong.local.toml. Keys come from the environment or a referenced file.
 # Model names below are examples: use a model ID actually available at your service.
 default_profile = "deepseek"
 
 [profiles.deepseek]
 base_url = "https://api.deepseek.com"
-model = "deepseek-chat"
+model = "deepseek-flash"
 api_key_env = "DEEPSEEK_API_KEY"
-json_mode = true
-timeout = 90
-max_tokens = 4096
+decision_transport = "native_tools"
+json_mode = false
+stream = true
+thinking_mode = "enabled"
+reasoning_effort = "low"
+timeout = 300
+max_tokens = 65536
+# Optional alternative to api_key_env; never put the secret itself in TOML:
+# api_key_file = "E:/Projects/secrets/model-keys.txt"
+# api_key_label = "deepseek"
 # Configure the actual provider context window. Input uses a conservative byte
 # estimate; output reservation follows max_tokens. This is not auto-detection.
+context_window_tokens = 1048576
+
+[profiles.deepseek-fast]
+base_url = "https://api.deepseek.com"
+model = "deepseek-flash"
+api_key_env = "DEEPSEEK_API_KEY"
+decision_transport = "native_tools"
+json_mode = false
+stream = true
+thinking_mode = "disabled"
+timeout = 180
+max_tokens = 32768
+context_window_tokens = 1048576
+
+# Official DeepSeek thinking dialect. Keep reasoning in the provider response;
+# Kong maps native tool_calls to host Decisions; each turn uses compiled audit context.
+[profiles.deepseek-thinking]
+base_url = "https://api.deepseek.com"
+model = "deepseek-v4-pro"
+api_key_env = "DEEPSEEK_API_KEY"
+decision_transport = "native_tools"
+json_mode = false
+stream = true
+thinking_mode = "enabled"
+reasoning_effort = "high"
+timeout = 600
+max_tokens = 131072
+context_window_tokens = 1048576
+
+# Legacy endpoints/relays may still serve these exact IDs; availability is
+# provider-specific. Do not send newer thinking controls unless supported.
+[profiles.deepseek-reasoner]
+base_url = "https://api.deepseek.com"
+model = "deepseek-reasoner"
+api_key_env = "DEEPSEEK_API_KEY"
+json_mode = true
+stream = true
+timeout = 300
+max_tokens = 16384
 context_window_tokens = 65536
 
 [profiles.relay]

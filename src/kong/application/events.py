@@ -18,6 +18,7 @@ class EventStore:
             CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, digest TEXT NOT NULL, result TEXT);
             CREATE TABLE IF NOT EXISTS offsets(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS run_intent(run_id TEXT PRIMARY KEY, intent TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS memory_requests(run_id TEXT PRIMARY KEY, body TEXT NOT NULL);
         """)
 
     @property
@@ -173,3 +174,10 @@ class EventStore:
 
     def close(self):
         self.db.close()
+
+    def memory_request(self, run_id, body=None):
+        if body is not None:
+            with self.db:
+                self.db.execute("INSERT INTO memory_requests VALUES(?,?)", (run_id, json.dumps(body, ensure_ascii=False)))
+        row = self.db.execute("SELECT body FROM memory_requests WHERE run_id=?", (run_id,)).fetchone()
+        return json.loads(row[0]) if row else None

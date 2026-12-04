@@ -31,11 +31,12 @@ class ByteStream(httpx.AsyncByteStream):
         pass
 
 
-def config():
-    return ModelConfig(base_url="http://localhost/v1", model="fixture", stream=True)
+def config(**kwargs):
+    return ModelConfig(base_url="http://localhost/v1", model="fixture", stream=True, **kwargs)
 
 
-def test_stream_chunks_only_become_a_decision_after_full_validation():
+@pytest.mark.parametrize("max_tokens,context_window_tokens", [(4096, 65536), (131072, 262144)])
+def test_stream_chunks_only_become_a_decision_after_full_validation(max_tokens, context_window_tokens):
     async def scenario():
         wire = b"".join([chunk('{"kind":"respond",'), chunk('"content":"hello"}', "stop", {"total_tokens": 17}),
                          b"data: [DONE]\n\n"])
@@ -45,13 +46,14 @@ def test_stream_chunks_only_become_a_decision_after_full_validation():
             return httpx.Response(200, headers={"content-type": "text/event-stream"},
                                   stream=ByteStream([wire[:13], wire[13:47], wire[47:]]))
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            model = CompatibleModel(config(), client)
+            model = CompatibleModel(config(max_tokens=max_tokens, context_window_tokens=context_window_tokens), client)
             progress = []
             model.on_stream = progress.append
             result = await model.generate(Context([]))
             assert result.content == "hello" and model.last_usage == {"total_tokens": 17}
             assert progress and all(set(p) == {"received_chars", "decision_chars"} for p in progress)
             assert json.loads(requests[0].content)["stream"] is True
+            assert json.loads(requests[0].content)["max_tokens"] == max_tokens
             assert len(requests) == 1
     asyncio.run(scenario())
 
@@ -72,7 +74,7 @@ def test_incomplete_or_invalid_stream_cannot_execute_actions(tmp_path, parts):
             runtime = Runtime.new("write", model, workspace, default_registry(workspace))
             assert (await runtime.run()).status == Status.WAITING_USER
             assert not runtime.history.observations and not (tmp_path / "forbidden.txt").exists()
-            assert runtime.metrics.model_calls == 2  # One visible protocol repair; no tool recovery.
+            assert runtime.metrics.model_calls == (1 if any(b'"length"' in part for part in parts) else 2)  # Truncation needs configuration, not an identical repair call.
             assert "SECRET_CANARY" not in runtime.history.model_dump_json()
     asyncio.run(scenario())
 

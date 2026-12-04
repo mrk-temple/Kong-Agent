@@ -58,6 +58,7 @@ class RuntimeController:
         for step in plan.steps:
             step.done = False
             step.evidence_ids = []
+            step.verification = "pending" if step.requirements else "reported"
         state.plan = plan
         state.requires_replan = False
         state.plan_revision = plan.revision
@@ -114,8 +115,14 @@ class RuntimeController:
                     state.stop_reason = "acceptance_criteria_required"
                     return Transition(control="pause", reason="acceptance_criteria_required")
             else:
-                state.final_output = (("机械检查完成，业务完成未确认。\n模型说明（未经业务验收）：" + decision.content)
-                                      if state.completion_scope == "mechanical" and history.observations else decision.content)
+                delivery = self.completion_gate.delivery_content if decision.artifact_path else None
+                if delivery is not None:
+                    state.final_output = delivery
+                else:
+                    state.final_output = (("机械检查完成，业务完成未确认。\n模型说明（未经业务验收）：" + decision.content)
+                                          if state.completion_scope == "mechanical" and history.observations else decision.content)
+                    if state.plan and any(s.verification != "verified" for s in state.plan.steps):
+                        state.final_output = "计划过程未核验，需审阅。\n模型说明：" + state.final_output
                 state.status = Status.COMPLETED
                 state.phase = Phase.FINISHED
                 state.stop_reason = "goal_completed"
@@ -132,13 +139,19 @@ class RuntimeController:
                     or not history.evidence_valid(decision.evidence_ids)):
                 history.append("feedback", state.turn_count, error="Complete only the active approved step with successful evidence.")
             else:
-                step.done = True
-                step.evidence_ids = decision.evidence_ids
-                state.progress_state.progress_count += 1
-                state.current_plan_step = next((s.id for s in plan.steps if not s.done), None)
-                # PLAN gets a fresh per-step lease, but never a fresh hard budget.
-                if state.mode == Mode.PLAN:
-                    self._renew(state)
+                from kong.runtime.plan_steps import step_problems
+                problems = step_problems(step, decision.evidence_ids, state, history, self.completion_gate.workspace)
+                if problems:
+                    history.append("feedback", state.turn_count, step_rejected=problems)
+                else:
+                    step.done = True
+                    step.evidence_ids = decision.evidence_ids
+                    step.verification = "verified" if step.requirements else "reported"
+                    state.progress_state.progress_count += 1
+                    state.current_plan_step = next((s.id for s in plan.steps if not s.done), None)
+                    # PLAN gets a fresh per-step lease, but never a fresh hard budget.
+                    if state.mode == Mode.PLAN:
+                        self._renew(state)
         elif isinstance(decision, ProgressAssessment):
             return self._assess(state, decision, history)
         return self.checkpoint(state)

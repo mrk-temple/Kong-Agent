@@ -1,4 +1,4 @@
-"""One runtime loop, shared by every mode. Policy lives in the controller."""
+"""LangGraph-backed runtime shared by every mode. Policy lives in the controller."""
 import asyncio
 import hashlib
 import json
@@ -6,15 +6,15 @@ from time import perf_counter
 from collections.abc import Callable
 
 from kong.context import ContextBuilder
-from kong.continuity.contracts import ContextBudget, Thread, ContextItem, ContextSource
+from kong.continuity.contracts import ContextBudget, Thread
 from kong.continuity.engine import ContextEngine
 from kong.continuity.storage import ThreadStore
 from kong.continuity.history import HistorySelector
 from kong.contracts import (
     Act, History, Mode, NeedDiscovery, Observation, RunState,
-    Status, Transition, RunMetrics, Phase, ToolTiming,
+    Status, RunMetrics, Phase, ToolTiming,
 )
-from kong.models.base import Model, ModelError, ModelProtocolError
+from kong.models.base import Model
 from kong.runtime.controller import RuntimeController
 from kong.runtime.gates import CompletionGate, ProgressGate
 from kong.runtime.state import create_run_state
@@ -161,6 +161,9 @@ class Runtime:
             if history is not None:
                 raise ValueError("Restore preserves its saved completion contract; update it explicitly after restore")
             self.set_completion_contract(completion_contract)
+
+        from kong.runtime.graph import RuntimeGraph
+        self.graph = RuntimeGraph(self).compile()
 
     def set_completion_contract(self, contract: CompletionContract | dict) -> None:
         """Host-only binding; never rebaseline already protected bytes on recovery."""
@@ -618,6 +621,14 @@ class Runtime:
         started = perf_counter()
         self.metrics.model_calls += 1
         try:
+            prepare_protocol = getattr(self.model, "prepare_protocol", None)
+            if callable(prepare_protocol):
+                from kong.decision_schema import decision_schema
+                definitions = self.registry.definitions()
+                allowed = self.executor.permissions.allowed_tools
+                if allowed is not None:
+                    definitions = [tool for tool in definitions if tool.name in allowed]
+                prepare_protocol(definitions, decision_schema(self.state, self.history))
             self._last_delta = 0
             if hasattr(self.model, "on_stream"):
                 self.model.on_stream = self._stream_progress
@@ -650,164 +661,11 @@ class Runtime:
             self.history.append("human", self.state.turn_count, command="goal", text=self.state.goal)
             self._record_initial_goal = False
         self.save()
-        retries = sum(e.kind == "model_retry" for e in self.run_events)
         try:
-            while self.state.status == Status.RUNNING:
-                self._apply_inputs()
-                if not self.controller.start_turn(self.state):
-                    break
-                # Save the consumed turn before the request, including failed HTTP requests.
-                self.save()
-                try:
-                    skill_tool = next((self.registry.get(n) for n in self.registry.names()
-                                       if isinstance(self.registry.get(n), SkillTool)), None)
-                    self.context_engine.supplemental_items = (skill_tool.catalog.context_items(self.history, self.state.run_id)
-                                                              if skill_tool else [])
-                    if self.constraints or self.state.requires_replan or self.executor.permissions != PermissionPolicy():
-                        self.context_engine.supplemental_items.append(ContextItem(category="current_user", priority=0,
-                            content=json.dumps({"active_constraints": self.constraints,
-                            "permission_policy": self.executor.permissions.model_dump(),
-                            "input_rule": "Newest goal/constraints override stale decisions; use fresh evidence for a changed goal."},
-                            ensure_ascii=False), sources=[ContextSource(kind="state", run_id=self.state.run_id)]))
-                    from kong.runtime.finalization import completion_guidance
-                    with measure("validation_seconds"):
-                        guidance = completion_guidance(self.controller.completion_gate, self.state, self.history)
-                    if guidance:
-                        self.context_engine.supplemental_items.append(ContextItem(category="runtime_feedback", priority=0,
-                            content="RUNTIME VERIFICATION STATUS:\n" + json.dumps(guidance, ensure_ascii=False, separators=(",", ":")),
-                            sources=[ContextSource(kind="state", run_id=self.state.run_id, path="completion_contract")]))
-                    if not guidance or guidance["additional_tool_required"]:
-                        from kong.runtime.recovery_feedback import patch_failure_guidance
-                        with measure("validation_seconds"):
-                            patch_feedback = patch_failure_guidance(self.state, self.history, self.workspace)
-                        if patch_feedback:
-                            self.context_engine.supplemental_items.append(ContextItem(category="runtime_feedback", priority=0,
-                                content="PATCH FAILURE STATUS:\n" + json.dumps(patch_feedback, ensure_ascii=False, separators=(",", ":")),
-                                sources=[ContextSource(kind="observation", run_id=self.state.run_id, action_id=patch_feedback["failed_observation"])]))
-                    latest_model_event = next((e for e in reversed(self.history.events) if e.type in {"decision", "model_error"}), None)
-                    if latest_model_event and latest_model_event.type == "model_error":
-                        repair = next((e for e in reversed(self.history.events) if e.turn == latest_model_event.turn
-                                       and "protocol_rejected" in e.payload), None)
-                        if repair:
-                            self.context_engine.supplemental_items.append(ContextItem(category="runtime_feedback", priority=0,
-                                content="DECISION REPAIR STATUS:\n" + json.dumps(repair.payload, ensure_ascii=False, separators=(",", ":")),
-                                sources=[ContextSource(kind="event", run_id=self.state.run_id, event_index=self.history.events.index(repair))]))
-                    with measure("context_build_seconds"):
-                        context = await self.context_engine.prepare(thread=self.thread, state=self.state,
-                                                                    history=self.history, tools=self.registry.definitions())
-                    if self._apply_inputs():
-                        continue
-                    decision = await self._generate(context)
-                except ModelError as exc:
-                    previous = next((e for e in reversed(self.history.events)
-                                     if e.type in {"decision", "model_error"}), None)
-                    self.history.append("model_error", self.state.turn_count, error=str(exc),
-                                        diagnostics=getattr(exc, "diagnostics", []), category=exc.category,
-                                        retryable=exc.retryable, status_code=exc.status_code,
-                                        fatal_configuration=exc.fatal_configuration)
-                    self.emit("model_error", {"category": exc.category, "retryable": exc.retryable,
-                                              "status_code": exc.status_code, "error": str(exc)})
-                    if self._apply_inputs():
-                        continue
-                    if isinstance(exc, ModelProtocolError) and (previous is None or previous.type != "model_error"):
-                        from kong.models.diagnostics import repair_feedback
-                        self.history.append("feedback", self.state.turn_count,
-                            protocol_rejected=repair_feedback(exc.diagnostics),
-                            instruction="No action executed. Correct the JSON format at the listed paths on the next budgeted turn.")
-                        self.emit("transition", {"turn":self.state.turn_count, "reason":"protocol_repair", "control":"continue"})
-                        self.save()
-                        continue
-                    if (not isinstance(exc, ModelProtocolError) and exc.retryable and retries < self.model_retry_limit
-                            and self.state.turn_count < self.state.hard_turn_limit):
-                        retries += 1
-                        delay = max(0.1, min(5, exc.retry_after or 0.25 * 2 ** (retries - 1)))
-                        self.emit("model_retry", {"category": exc.category, "attempt": retries,
-                                                  "limit": self.model_retry_limit, "delay_seconds": delay})
-                        try:
-                            with measure("retry_wait_seconds"):
-                                await asyncio.wait_for(self._input_signal.wait(), timeout=delay)
-                        except TimeoutError:
-                            pass
-                        continue
-                    self.state.status = Status.WAITING_USER
-                    self.state.pending_question = str(exc) + " 修正服务配置后回复 /answer 重试。"
-                    self.save()
-                    break
-                except Exception as exc:
-                    self.history.append("model_error", self.state.turn_count, error=type(exc).__name__)
-                    self.state.status = Status.FAILED
-                    self.state.stop_reason = "unexpected_model_error"
-                    self.save()
-                    break
-                if self._apply_inputs():
-                    self.emit("decision_discarded", {"reason": "new_user_input"})
-                    continue
-                self.history.append("decision", self.state.turn_count, decision=decision.model_dump(mode="json"))
-                proposal_provider = getattr(self.model, "take_memory_delta", None)
-                if proposal_provider:
-                    proposal = proposal_provider()
-                    if proposal is not None:
-                        self.history.append("feedback", self.state.turn_count, memory_delta_proposal=proposal)
-                context_only = (isinstance(decision, (Act, NeedDiscovery)) and all(
-                    action.name in self.registry.names() and isinstance(self.registry.get(action.name), SkillTool)
-                    for action in decision.actions))
-                if isinstance(decision, (Act, NeedDiscovery)) and not context_only:
-                    self.state.requires_evidence = True
-                denial = self.controller.authorize(self.state, decision, context_only=context_only)
-                recall_transition = self._limit_recall(decision)
-                if recall_transition is not None:
-                    transition = recall_transition
-                elif denial:
-                    self.history.append("feedback", self.state.turn_count, error=denial)
-                    transition = self.controller.checkpoint(self.state)
-                else:
-                    if context_only:
-                        for action in decision.actions:
-                            if self._apply_inputs():
-                                self.emit("batch_revoked", {"reason": "new_user_input"})
-                                break
-                            skill_id = f"context{1 + self.metrics.tool_calls}"
-                            tool_wall_start = perf_counter()
-                            try:
-                                with measure("tool_wait_seconds"):
-                                    result = await self._execute_timed(skill_id, action)
-                            finally:
-                                self.metrics.tool_wall_seconds += perf_counter() - tool_wall_start
-                            self.history.append("feedback", self.state.turn_count, skill_action=action.model_dump(),
-                                                skill_result=result.model_dump())
-                            self.save()
-                        # One bounded startup allowance for actually loading a skill
-                        # plus a reference. No evidence/progress credit, no hard-limit
-                        # increase, and repeated loads cannot earn it.
-                        resources = {(e.payload["skill_result"]["output"].get("id"),
-                                      e.payload["skill_result"]["output"].get("resource"))
-                                     for e in self.history.events
-                                     if e.payload.get("skill_result", {}).get("success")
-                                     and isinstance(e.payload["skill_result"].get("output"), dict)
-                                     and e.payload["skill_result"]["output"].get("resource")}
-                        if (self.state.mode == Mode.AUTO and not self.history.observations
-                                and self.state.turn_count == self.state.turn_budget == 4
-                                and len(resources) >= 2):
-                            self.state.turn_budget = min(6, self.state.hard_turn_limit)
-                            self.history.append("feedback", self.state.turn_count,
-                                instruction="Two startup turns granted after distinct skill/reference preparation; no environment progress credited.",
-                                skill_preparation_allowance=2)
-                        transition = (Transition(control="continue", reason="skill_context_loaded")
-                                      if self.state.pending_approval else self.controller.checkpoint(self.state))
-                    elif isinstance(decision, (Act, NeedDiscovery)):
-                        revoked = await self._actions(decision)
-                        if revoked:
-                            transition = Transition(control="pause" if self.state.status == Status.WAITING_USER else
-                                "stop" if self.state.status == Status.STOPPED else "continue", reason="batch_revoked")
-                        else:
-                            transition = self.controller.transition(self.state, decision, self.history)
-                    else:
-                        transition = self.controller.transition(self.state, decision, self.history)
-                self._record_verification_checkpoint()
-                self.history.append("feedback", self.state.turn_count, transition=transition.model_dump())
-                self.emit("transition", {"turn": self.state.turn_count, **transition.model_dump()})
-                self.save()
-                await self.context_engine.commit(state=self.state, history=self.history)
+            await self.graph.ainvoke(
+                {"retries": sum(e.kind == "model_retry" for e in self.run_events)},
+                config={"recursion_limit": max(64, self.state.hard_turn_limit * 8 + 16)},
+            )
         except asyncio.CancelledError:
             self._apply_inputs()
             if self.state.status == Status.RUNNING:

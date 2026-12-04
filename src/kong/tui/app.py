@@ -1,5 +1,6 @@
 """Textual client: no Agent loop, Memory database or execution authority of its own."""
 
+import asyncio
 import json
 from uuid import uuid4
 from textual.app import App, ComposeResult
@@ -24,6 +25,7 @@ from kong.application.contracts import (
     InputCommand,
     MemoryCreate,
     ModelSetup,
+    CandidateCommand,
 )
 
 
@@ -72,6 +74,35 @@ class ApprovalScreen(ModalScreen):
             await self.app.refresh_state()
         except Exception:
             self.app.notify("审批已变化或状态不允许，请刷新后重审。", severity="error")
+
+
+class MemorySaveScreen(ModalScreen):
+    BINDINGS = [("escape", "dismiss", "返回")]
+
+    def __init__(self, detail):
+        super().__init__()
+        self.detail = detail
+
+    def compose(self):
+        with Vertical():
+            yield Static("审阅长期记忆请求：只有 Core 成功回执表示已保存")
+            yield Static(json.dumps(self.detail["memory_save"]["draft"], ensure_ascii=False, indent=2))
+            yield Button("确认这个内容并保存", id="confirm-save", variant="primary")
+            yield Button("返回", id="back-save")
+
+    async def on_button_pressed(self, event):
+        if event.button.id == "back-save":
+            self.dismiss()
+            return
+        request = self.detail["memory_save"]
+        try:
+            result = await self.app.client.memory_save_confirm(self.detail["run_id"], CandidateCommand(
+                command_id=request["command_id"], approved_digest=request["digest"]))
+            self.app.notify(result["message"])
+            self.dismiss()
+            await self.app.refresh_state()
+        except Exception:
+            self.app.notify("保存未确认；先读取状态和回执，不会自动重发。", severity="error")
 
 
 class MemoryScreen(ModalScreen):
@@ -229,6 +260,7 @@ class KongApp(App):
         ("ctrl+k", "cancel", "停止"),
         ("ctrl+r", "resume", "恢复"),
         ("ctrl+i", "memory", "记忆"),
+        ("ctrl+s", "save_request", "审阅保存"),
         ("f8", "model", "模型"),
         ("f7", "resolve", "检查未知动作"),
         ("ctrl+q", "quit", "退出"),
@@ -248,6 +280,7 @@ class KongApp(App):
         self.current = None
         self.detail = None
         self.refreshing = False
+        self._refresh_lock = asyncio.Lock()
         self.last_conversation = ""
 
     def compose(self) -> ComposeResult:
@@ -261,7 +294,7 @@ class KongApp(App):
                 id="mode",
             )
             yield Select(
-                [("聊天", "chat"), ("完成任务", "task")],
+                [("聊天", "chat"), ("完成任务", "task"), ("请求保存记忆", "remember")],
                 value="chat",
                 allow_blank=False,
                 id="intent",
@@ -271,8 +304,10 @@ class KongApp(App):
             yield RichLog(id="inspector", wrap=True, markup=False)
         yield Static("正在连接共享服务…", id="status")
         with Horizontal(id="acceptance"):
-            yield Input(placeholder="任务验收文件（聊天可留空）", id="target")
-            yield Input(placeholder="用户确认的准确完整文本", id="expected")
+            yield Select([("自主执行 · AUTO", "auto"), ("准确文本", "exact"), ("CSV 行数 → JSON", "csv_row_count")], value="auto", allow_blank=False, id="template")
+            yield Input(placeholder="CSV 模板源文件", id="csv-source")
+            yield Input(placeholder="可选：自定义验收文件", id="target")
+            yield Input(placeholder="可选：准确文本模板的预期内容", id="expected")
         yield TextArea(id="composer")
         yield Footer()
 
@@ -296,13 +331,21 @@ class KongApp(App):
         if (
             event.select.id == "thread"
             and event.value is not Select.BLANK
+            and event.value == event.select.value
             and event.value != self.thread_id
         ):
             self.thread_id = event.value
             self.current = None
+            self.detail = None
             await self.refresh_state()
 
     async def refresh_state(self):
+        # A manual refresh must wait for a current snapshot rather than return
+        # immediately while a timer is still fetching an older run status.
+        async with self._refresh_lock:
+            await self._refresh_state()
+
+    async def _refresh_state(self):
         if (
             self.refreshing
             or not self.thread_id
@@ -367,6 +410,8 @@ class KongApp(App):
                     return
                 inspector = screen.query_one("#inspector", RichLog)
                 inspector.clear()
+                if self.detail.get("memory_save"):
+                    inspector.write(self.detail["memory_save"]["message"])
                 inspector.write(
                     "真实工具事件\n"
                     + json.dumps(
@@ -395,6 +440,7 @@ class KongApp(App):
         )
         self.thread_id = thread["thread_id"]
         self.current = None
+        self.detail = None
         self.last_conversation = ""
         await self.refresh_state()
 
@@ -403,7 +449,8 @@ class KongApp(App):
         if not text.strip():
             return
         try:
-            mode = self.query_one("#mode", Select).value
+            mode = (self.detail["mode"] if self.detail and self.detail["fresh_required"]
+                    else self.query_one("#mode", Select).value)
             intent = self.query_one("#intent", Select).value
             path = self.query_one("#target", Input).value
             criteria = (
@@ -422,9 +469,13 @@ class KongApp(App):
             body = RunCreate(
                 command_id=command(),
                 text=text,
-                intent=intent,
+                intent="chat" if intent == "remember" else intent,
                 mode=mode,
-                acceptance=criteria,
+                acceptance=criteria if self.query_one("#template", Select).value == "exact" else [],
+                memory_save={"content": text} if intent == "remember" else None,
+                task_template={"source": self.query_one("#csv-source", Input).value,
+                               "target": path or "summary.json"}
+                    if intent == "task" and self.query_one("#template", Select).value == "csv_row_count" else None,
             )
             if self.detail and self.detail["fresh_required"]:
                 await self.client.fresh(self.current, FreshCommand(**body.model_dump()))
@@ -506,6 +557,12 @@ class KongApp(App):
 
     def action_memory(self):
         self.push_screen(MemoryScreen())
+
+    def action_save_request(self):
+        if self.detail and self.detail.get("memory_save", {}).get("status") in {"awaiting_confirmation", "partial"}:
+            self.push_screen(MemorySaveScreen(self.detail))
+        else:
+            self.notify("没有待确认保存请求；先读取长期记忆状态。")
 
     def action_model(self):
         self.push_screen(ModelScreen())

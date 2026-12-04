@@ -230,6 +230,21 @@ def capture_versions(workspace, state, action=None):
                                               or criterion.artifact_paths)}
     if state.completion_contract:
         paths.update(state.completion_contract.version_paths())
+    # Verbatim artifact delivery can also be requested under exact-text or other
+    # declared acceptance. Every file operation must bind its actual target;
+    # missing legacy bindings still require a new real read, never synthetic IDs.
+    if action is not None and action.name in {"read_file", "write_file", "patch_file"}:
+        value = action.arguments.get("path")
+        if isinstance(value, str):
+            try:
+                paths.add(value)
+                paths.add(workspace.resolve(value).relative_to(workspace.root).as_posix())
+            except (OSError, ValueError):
+                pass  # The executor records the invalid path; no access is granted here.
+    if state.plan:
+        for step in state.plan.steps:
+            if step.requirements:
+                paths.update(step.requirements.artifact_paths)
     last_count("artifact_count", len(paths))
     return {path: fingerprint(workspace, path) for path in sorted(paths)}
 

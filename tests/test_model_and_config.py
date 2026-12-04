@@ -23,7 +23,8 @@ def response(content, finish_reason="stop"):
     return {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}]}
 
 
-def test_compatible_transport_exact_endpoint_headers_and_single_request():
+@pytest.mark.parametrize("max_tokens,context_window_tokens", [(4096, 65536), (131072, 262144)])
+def test_compatible_transport_exact_endpoint_headers_and_single_request(max_tokens, context_window_tokens):
     requests = []
 
     def handler(request):
@@ -34,11 +35,13 @@ def test_compatible_transport_exact_endpoint_headers_and_single_request():
         assert body["model"] == "local-model"
         assert body["response_format"] == {"type": "json_object"}
         assert body["stream"] is False
+        assert body["max_tokens"] == max_tokens
         return httpx.Response(200, json=response('{"kind":"respond","content":"你好"}'))
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            model = CompatibleModel(config(api_key=SecretStr("test-key-not-real")), client)
+            model = CompatibleModel(config(api_key=SecretStr("test-key-not-real"),
+                                           max_tokens=max_tokens, context_window_tokens=context_window_tokens), client)
             result = await model.generate(Context(messages=[{"role": "user", "content": "hi"}]))
             assert isinstance(result, FinalResponse)
     asyncio.run(scenario())
@@ -114,6 +117,21 @@ def test_profile_loading_without_serializing_secret(tmp_path, monkeypatch):
     assert loaded.api_key.get_secret_value() == "private-key"
     assert "private-key" not in repr(loaded)
     assert "api_key" not in loaded.model_dump()
+
+
+def test_profile_loads_128k_output_budget(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text('default_profile="local"\n[profiles.local]\nbase_url="http://localhost/v1"\n'
+                    'model="fixture"\nmax_tokens=131072\ncontext_window_tokens=262144\n', encoding="utf-8")
+    loaded = load_config(path)
+    assert loaded.max_tokens == 131072
+    assert loaded.context_window_tokens == 262144
+
+
+@pytest.mark.parametrize("max_tokens,context_window_tokens", [(131073, 262144), (131072, 131072)])
+def test_output_budget_rejects_above_128k_or_no_input_room(max_tokens, context_window_tokens):
+    with pytest.raises(ValidationError):
+        config(max_tokens=max_tokens, context_window_tokens=context_window_tokens)
 
 
 @pytest.mark.parametrize("url", ["file:///private", "https://key@example.com/v1", "https://example.com/v1?key=secret"])

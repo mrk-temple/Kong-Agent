@@ -50,7 +50,7 @@ def test_forged_authority_and_missing_acceptance(tmp_path):
         thread = api.post("/v1/threads", json={"command_id": "t"}).json()
         response = api.post(
             f"/v1/threads/{thread['thread_id']}/runs",
-            json={"command_id": "r", "text": "交付任务", "intent": "task"},
+            json={"command_id": "r", "text": "交付任务", "intent": "task", "mode": "plan"},
         )
         assert response.status_code == 422
         assert response.json()["code"] == "acceptance_required"

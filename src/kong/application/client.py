@@ -107,6 +107,8 @@ class LocalClient:
                 return await self.request("GET", f"/v1/runs/{args[0]}")
             if name in {"human", "inputs", "fresh"}:
                 return await self.request("POST", f"/v1/runs/{args[0]}/{name}", body)
+            if name == "memory_save_confirm":
+                return await self.request("POST", f"/v1/runs/{args[0]}/memory-save/confirm", body)
             if name == "context_trace":
                 return await self.request("GET", f"/v1/runs/{args[0]}/context-trace")
             if name == "memory_records":

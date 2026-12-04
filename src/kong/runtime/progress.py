@@ -55,6 +55,7 @@ class ProgressGate:
             paths += state.completion_contract.version_paths()
         for c in declared_criteria(state):
             paths += ([c.path] if c.path else []) + c.artifact_paths
+        resolved = None
         try:
             path_value = observation.action.arguments.get("path")
             if path_value is None and observation.action.name == "list_dir":
@@ -69,6 +70,12 @@ class ProgressGate:
                         break
         except (ValueError, OSError):
             relevant = False
+        from kong.runtime.autonomous import enabled
+        if enabled(state) and observation.action.name == "read_file" and resolved is not None:
+            # AUTO discovers its implementation scope from actual workspace reads.
+            # Each distinct resource earns credit once; failed/empty/repeated reads
+            # and arbitrary writes still cannot renew a lease.
+            relevant = True
         if relevant:
             key = str(resolved)
         elif not paths:
